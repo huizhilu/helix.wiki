@@ -23,7 +23,7 @@ Helix applications create Helix Java API to access Zookeeper. Inside Helix Java 
 
 Let's zoom in FederatedZkClient and see how it is implemented. Inside one FederatedZkClient instance, there are multiple ZK connections that talk to different ZK realms. Considering the complexity of implementing a ZkClient from scratch, we use existing raw ZkClient to implement FederatedZkClient by wrapping raw ZkClient inside FederatedZkClient. Each raw ZkClient connects to one ZK realm.
 
-![image](https://user-images.githubusercontent.com/5187721/88503374-5b25e980-cf86-11ea-8ba1-488d66347b0c.png)
+![image](https://user-images.githubusercontent.com/5187721/88503983-1733e400-cf88-11ea-917b-50e8a5f27976.png)
 
 FederatedZkClient aims to support CRUD ZK operations and data change callback notifications over multiple Zookeeper realms. It does not support session management operations such as ephemeral node creation, getting session ID or handling session state change notification.
 
