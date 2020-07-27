@@ -10,16 +10,22 @@ Helix uses ZkClient to talk to Zookeeper and one ZkClient instance can only conn
 This wiki outlines design and implementation for such ZkClient: FederatedZkClient. FederatedZkClient is a new version of ZkClient that maintains multiple Zookeeper connections to different Zookeeper realms and routes read/write Zookeeper requests to the appropriate Zookeeper realm based on the Zookeeper path sharding key.
 
 # Glossary
-* Zookeeper namespace: a managed Zookeeper service for an application or a tenant group. A Zookeeper namespace has one or more Zookeeper realms.
-* Zookeeper realm: a Zookeeper ensemble consisting of multiple Zookeeper instances to service coordination service.
-* ZK path sharding key: a string key used by metadata directory service to lookup which ZK realm a given ZK path corresponds to. Eg., given a ZK path “/cluster/instances/currentstates”, its sharding key could be “/clusters”.
-* Metadata store directory service: a Helix REST service to lookup mappings of ZK path -> ZK realm. It populates routing information from ZK and provides REST endpoints for applications to query routing information that translate a ZK path to its corresponding ZK realm.
-* Helix data access JAVA API: public interfaces for Helix applications to access ZK. Eg., HelixDataAccessor, HelixPropertyAccessor, HelixAdmin, etc.
+* **Zookeeper namespace**: a managed Zookeeper service for an application or a tenant group. A Zookeeper namespace has one or more Zookeeper realms.
+* **Zookeeper realm**: a Zookeeper ensemble consisting of multiple Zookeeper instances to service coordination service.
+* ZK path sharding key: a string key used by metadata directory service to lookup which ZK realm a given ZK path corresponds to. We could put different Helix cluters into different ZK realms and the cluster name is its ZK sharding key. Eg. given a ZK path “/clusterName/instances/currentstates”, its sharding key is “/clusterName”.
+* **Metadata store directory service**: a Helix REST service to lookup mappings of ZK path -> ZK realm. It populates routing information from ZK and provides REST endpoints for applications to query routing information that translate a ZK path to its corresponding ZK realm.
+* **Helix data access JAVA API**: public interfaces for Helix applications to access ZK. Eg., HelixDataAccessor, HelixPropertyAccessor, HelixAdmin, etc.
 
 # Design
-FederatedZkClient aims to support CRUD ZK operations and data change callback notifications over multiple Zookeeper realms. It does not support session management operations such as ephemeral node creation, getting session ID and handling session state change notification.
+Helix applications create Helix Java API to access Zookeeper. Inside Helix Java API, in multi-realm mode, FederatedZkClient is created to talk to Zookeeper. Below diagram illustrates the flow.
 
+![image](https://user-images.githubusercontent.com/5187721/88502950-fcac3b80-cf84-11ea-8993-bace4652d550.png)
 
+Let's zoom in FederatedZkClient and see how it is implemented. Inside one FederatedZkClient instance, there are multiple ZK connections that talk to different ZK realms. Considering the complexity of implementing a ZkClient from scratch, we use existing raw ZkClient to implement FederatedZkClient by wrapping raw ZkClient inside FederatedZkClient. Each raw ZkClient connects to one ZK realm.
+
+![image](https://user-images.githubusercontent.com/5187721/88503374-5b25e980-cf86-11ea-8ba1-488d66347b0c.png)
+
+FederatedZkClient aims to support CRUD ZK operations and data change callback notifications over multiple Zookeeper realms. It does not support session management operations such as ephemeral node creation, getting session ID or handling session state change notification.
 
 # Integrated in Helix Java API
 Helix Java APIs are the public interfaces or classes provided in Helix so Helix applications can use the APIs to access their application clusters. Helix Java APIs are using ZkClient underneath to talk to Zookeeper. An instance of existing APIs can only talk to one ZK realm. With multi-ZK implementation, existing Helix Java APIs will be enhanced using the new ZkClient API to allow Helix applications to run in multi-ZK environment.
