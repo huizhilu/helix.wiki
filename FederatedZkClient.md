@@ -21,11 +21,21 @@ Helix applications create Helix Java API to access Zookeeper. Inside Helix Java 
 
 ![image](https://user-images.githubusercontent.com/5187721/88502950-fcac3b80-cf84-11ea-8993-bace4652d550.png)
 
-Let's zoom in FederatedZkClient and see how it is implemented. Inside one FederatedZkClient instance, there are multiple ZK connections that talk to different ZK realms. Considering the complexity of implementing a ZkClient from scratch, we use existing raw ZkClient to implement FederatedZkClient by wrapping raw ZkClient inside FederatedZkClient. Each raw ZkClient connects to one ZK realm.
+Let's zoom in FederatedZkClient and see how it is implemented. Inside one FederatedZkClient instance, there are multiple ZK connections that talk to different ZK realms. Considering the complexity of implementing a ZkClient from scratch, we use existing raw ZkClient to implement FederatedZkClient by wrapping raw ZkClient inside FederatedZkClient. Each raw ZkClient connects to one ZK realm. FederatedZkClient reads routing data from metadata store directory service or Zookeeper and keeps the routing data as cache in FederatedZkClient object. This
 
 ![image](https://user-images.githubusercontent.com/5187721/88503983-1733e400-cf88-11ea-917b-50e8a5f27976.png)
 
 FederatedZkClient aims to support CRUD ZK operations and data change callback notifications over multiple Zookeeper realms. It does not support session management operations such as ephemeral node creation, getting session ID or handling session state change notification.
+
+# Which ZkClient to use
+In Helix, for some reasons, there are multiple options of ZkClient: raw ZkClient, DedicatedZkClient, SharedZkClient, FederatedZkClient. We would ask, which ZkClient should I use for my purpose? Below table compares these ZkClients based on the use patterns.
+
+| Type of Operation | Raw ZkClient | DedicatedZkClient | SharedZkClient | FederatedZkClient |
+|-------------------|--------------|-------------------|----------------|-------------------|
+|CRUD persistent ZNode| Yes | Yes | Yes | Yes |
+|Data/children change callback|Yes|Yes|Yes|Yes|
+|Session operations: ephemeral node creation, getting session id, session state change notification|Yes|Yes|No|No|
+|Access multiple ZK realms with one instance|No|No|No|Yes|
 
 # Integrated in Helix Java API
 Helix Java APIs are the public interfaces or classes provided in Helix so Helix applications can use the APIs to access their application clusters. Helix Java APIs are using ZkClient underneath to talk to Zookeeper. An instance of existing APIs can only talk to one ZK realm. With multi-ZK implementation, existing Helix Java APIs will be enhanced using the new ZkClient API to allow Helix applications to run in multi-ZK environment.
@@ -33,4 +43,5 @@ Helix Java APIs are the public interfaces or classes provided in Helix so Helix 
 FederatedZkClient is integrated into those Helix Java APIs that need to access multiple ZK realms in one instance, eg. HelixAdmin, HelixDataAccessor, BaseDataAccessor, ZKUtil, etc. When creating an API instance, we can set multi-realm mode to enable the instance to access multiple ZK realms. With multi-realm mode on, the API instance could only do CRUD operations and callbacks, but no ephemeral node creation.
 
 # Future Work
-Enhance to support access to multiple ZK realms for different paths of a sharding key. Currently, one ZK path sharding key is mapped to one ZK realm. Considering some use cases that a cluster(sharding key) may have a large amount of metadata stored in ZK, the metadata of the cluster may be split to multiple ZK realms instead of only one. So FederatedZkClient needs to be enhanced to route a sharding key’s different paths to the appropriate ZK realm.
+* Enhance to support access to multiple ZK realms for different paths of a sharding key. Currently, one ZK path sharding key is mapped to one ZK realm. Considering some use cases that a cluster(sharding key) may have a large amount of metadata stored in ZK, the metadata of the cluster may be split to multiple ZK realms instead of only one. So FederatedZkClient needs to be enhanced to route a sharding key’s different paths to the appropriate ZK realm.
+* FederatedZkClient can dynamically fetch routing data if there is a cache miss or routing data change. Currently routing data in FederatedZkClient is static. Once the FederatedZkClient object is constructed, routing data can not change. We need a more flexible way to enhance this strategy so the FederatedZkClient is more reliable according to routing data change.
