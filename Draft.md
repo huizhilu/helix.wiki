@@ -4,6 +4,14 @@ This wiki outlines a paginated `getChildren()` feature in Zookeeper and Helix Zk
 # Problem Statement
 If there are too many children and the packet exceeds the limit, zkClient will have connection loss and retry connecting, which could potentially take down ZK servers. The zk client config `jute.maxbuffer` is exceeded during a zk operation. ZK has a size limit of message it will send between client and server. If this is exceeded, the zk connection will be dropped and an IOException is thrown to the client. So we would like to solve the problem to allow listing a large number of children that normally exceeds the ZkClient's `jute.maxbuffer`.
 
+# Feature Summary
+Here is a summary of the pagination feature:
+* No code change is required for helix users to adopt pagination, because helix ZkClient has integrated the existing API getChildren(path) with the native zookeeper pagination API.
+* Helix ZkClient is compatible with both open source apache zookeeper and internal zookeeper. It automatically detects whether the pagination feature is supported: if not, it’ll fallback to the regular non-paginated getChildren.
+* If all children exceed the jute.maxbuffer, zookeeper server will return one page of children just under jute.maxbuffer, and then Helix ZkClient automatically sends another call to zookeeper server to get the next page, until all children are fetched.
+* Helix user makes only one call to helix ZkClient to get all children, just like the original behavior.
+* Client jute.maxbuffer is required to be equal to or slightly greater than server (also strongly recommended to set the same by apache zookeeper: [here](https://zookeeper.apache.org/doc/r3.6.2/zookeeperAdmin.html#Unsafe+Options)). ZK server uses server’s jute.maxbuffer to determine the max number of children that can be returned in one page. If client’s jute.maxbuffer is smaller than server’s, the page exceeding client jute.maxbuffer can Not be returned to client. So the client's jute.maxbuffer should not be smaller than the server's.
+
 # High-Level Design
 ## Helix ZkClient API
 If we create a new getChildren API specifically for pagination, it’ll need the applications to make code changes to adopt the new API. And it is confusing when to use the existing getChildren or the new paginated getChildren. So instead of creating a new getChildren API, we’ll keep the existing getChildren to make it simple:
@@ -68,4 +76,4 @@ Below is a table to show if the paginated getChildren is enabled in Helix ZkClie
 
 (Yes - pagination is supported; No - pagination is not supported)
 
-<img src="https://user-images.githubusercontent.com/5187721/133382093-f00ce4e9-6943-411f-92f2-1ca8abf89d71.png" width=50%>
+<img src="https://user-images.githubusercontent.com/5187721/133382093-f00ce4e9-6943-411f-92f2-1ca8abf89d71.png" width=60%>
