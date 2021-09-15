@@ -1,40 +1,71 @@
 # Introduction
-Apache Zookeeper is an open-source, highly reliable distributed coordination service for maintaining configuration information, naming, providing distributed synchronization, and providing group services.
+This wiki outlines a paginated `getChildren()` feature in Zookeeper and Helix ZkClient. If there are too many children under a znode and the response’s packet size exceeds the zookeeper client’s `jute.maxbuffer` limit, the getChildren() call will fail and affect the normal business logic in the upstream Helix applications. The paginated `getChildren()` fetches the children znodes in pages, each of which is under the client's `jute.maxbuffer` limit.
 
-Helix uses Zookeeper for cluster metadata storage, live instance detection, communicate channel, distributed lock, etc. Helix applications highly rely on Zookeeper to function well. As data systems keep growing in high scale, Zookeeper runs into scalability challenges. Eg., increased ZK write QPS causes high mastership handoff latency and ZK session expiry; Helix applications has availability issues because of high propagation latency caused by ZK write QPS.
+# Problem Statement
+If there are too many children and the packet exceeds the limit, zkClient will have connection loss and retry connecting, which could potentially take down ZK servers. The zk client config `jute.maxbuffer` is exceeded during a zk operation. ZK has a size limit of message it will send between client and server. If this is exceeded, the zk connection will be dropped and an IOException is thrown to the client. So we would like to solve the problem to allow listing a large number of children that normally exceeds the ZkClient's `jute.maxbuffer`.
 
-To address the challenges, Helix designs and implements an idea of distributing application’s metadata in a Zookeeper realm over multiple Zookeeper realms for one Zookeeper namespace. So the load of Zookeeper requests could be spreaded out from one Zookeeper realm to multiple Zookeeper realms, which helps reduce stress on each Zookeeper realm and scale Helix applications.
+# High-Level Design
+## Helix ZkClient API
+If we create a new getChildren API specifically for pagination, it’ll need the applications to make code changes to adopt the new API. And it is confusing when to use the existing getChildren or the new paginated getChildren. So instead of creating a new getChildren API, we’ll keep the existing getChildren to make it simple:
+`public List<String> getChildren(String path)`
 
-Helix uses ZkClient to talk to Zookeeper and one ZkClient instance can only connect to one Zookeeper realm. With multi-realm Zookeeper implementation, as some Helix Java APIs can only perform CRUD operations, we would like to have a ZkClient that could access multiple Zookeeper realms in one ZkClient instance.
+Internally, it uses Java reflection to check if the native zk paginated API is available, and determine whether pagination is enabled or not. This strategy ensures this API is compatible with both open source ZK lib and internal ZK lib.
 
-This wiki outlines design and implementation for such ZkClient: FederatedZkClient. FederatedZkClient is a new version of ZkClient that maintains multiple Zookeeper connections to different Zookeeper realms and routes read/write Zookeeper requests to the appropriate Zookeeper realm based on the Zookeeper path sharding key.
+<img src="https://user-images.githubusercontent.com/5187721/133380110-d1d27822-9220-4875-a1e9-e412eff77eca.png" width=40%>
 
-# Design
-Helix applications create Helix Java API to access Zookeeper. Inside Helix Java API, in multi-realm mode, FederatedZkClient is created to talk to Zookeeper. Below diagram illustrates the flow.
+The behaviors are following:
+1. If the internal zookeeper is used and the native paginated getChildren is available, this API will use pagination to get children.
+    * If the total number of children can be returned in a single page, the behavior is the same as the existing API: returning the list of children from the zk server. This is strongly consistent with the zk server’s children list at the time of returning from the zk server.
+    * If there are too many children that need to be returned in multiple pages, the final list of children: are ordered by each child’s czxid(creation zxid); could have some deleted or newly added children, which are deleted or added between the first and the last pagination calls, due to concurrent read/write calls.
+2. If the open source apache zookeeper lib is used (the paginated getChildren is unavailable), the API will disable pagination and keep the original behavior by using the native non-paginated getChildren: returns the list of children within the `jute.maxbuffer` limit, or throw a KeeperException.MarshallingErrorException if the children are too many to get within the `jute.maxbuffer` limit.
 
-![image](https://user-images.githubusercontent.com/5187721/88502950-fcac3b80-cf84-11ea-8993-bace4652d550.png)
+## Data Consistency Model
+The original patch is not designed for strong data consistency requirements. If there are any children deleted between the first and the last page, the deleted children may be included in the final result. This causes data inconsistency between the client and the server.
 
-Let's zoom in FederatedZkClient and see how it is implemented. Inside one FederatedZkClient instance, there are multiple ZK connections that talk to different ZK realms. Considering the complexity of implementing a ZkClient from scratch, we use existing raw ZkClient to implement FederatedZkClient by wrapping raw ZkClient inside FederatedZkClient. Each raw ZkClient connects to one ZK realm. FederatedZkClient reads routing data from metadata store directory service or Zookeeper and keeps the routing data as cache in FederatedZkClient object.
+In our use cases, after getting children, we still need to call getData for each child. So even if any children deleted are in the returned children list, it is still fine as current code logic already assumes the situation and is able to handle it. With existing implementation, our requirements are already satisfied.
 
-![image](https://user-images.githubusercontent.com/5187721/88503983-1733e400-cf88-11ea-917b-50e8a5f27976.png)
+The data consistency that Helix ZkClient getChildren API will provide is:
+* If the children size doesn’t exceed the packet length limit, all children will be fetched and returned, strongly consistent with the zk server.
+* If the children are too many to fit in one page and returned in multiple pages, the final result will not have strong consistency with the zk server as mentioned above in the problem: might contain deleted children(that are returned in the first pages before the last page is returned) on the zk server.
 
-FederatedZkClient aims to support CRUD ZK operations and data change callback notifications over multiple Zookeeper realms. It does not support session management operations such as ephemeral node creation, getting session ID or handling session state change notification.
+**Pros**:
+* Makes the logic and design much less complicated.
+* With existing implementation, less engineering work is required. So our users can use the pagination feature sooner.
 
-# Which ZkClient to use
-In Helix, for some reasons, there are multiple options of ZkClient: raw ZkClient, DedicatedZkClient, SharedZkClient, FederatedZkClient. We would ask, which ZkClient should I use for my purpose? Below table compares these ZkClients based on the use patterns.
+**Cons**:
+* If there is a case in the future that requires strong data consistency, this model might potentially include the deleted children in the returned result. We need to come back and re-design it to satisfy the strong data consistency requirement.
 
-| Type of Operation | Raw ZkClient | DedicatedZkClient | SharedZkClient | FederatedZkClient |
-|-------------------|--------------|-------------------|----------------|-------------------|
-|CRUD persistent ZNode| Yes | Yes | Yes | Yes |
-|Data/children change callback|Yes|Yes|Yes|Yes|
-|Session operations: ephemeral node creation, getting session id, session state change notification|Yes|Yes|No|No|
-|Access multiple ZK realms with one instance|No|No|No|Yes|
+# Compatibility
+## Backward Compatibility
+**Situation**: Helix bumps up zookeeper and is built with zookeeper that has the paginated getChildren. But at runtime, another zookeeper version is loaded and it does not have the paginated getChildren. In this case, NoSuchMethodException would be thrown.
 
-# Integrated in Helix Java API
-Helix Java APIs are the public interfaces or classes provided in Helix so Helix applications can use the APIs to access their application clusters. Helix Java APIs are using ZkClient underneath to talk to Zookeeper. An instance of existing APIs can only talk to one ZK realm. With multi-ZK implementation, existing Helix Java APIs will be enhanced using the new ZkClient API to allow Helix applications to run in multi-ZK environment.
+**Expected**: Helix should continue to work even if the zk lib doesn’t have the pagination method. getChildren should still use the non-paginated method and return the children.
 
-FederatedZkClient is integrated into those Helix Java APIs that need to access multiple ZK realms in one instance, eg. HelixAdmin, HelixDataAccessor, BaseDataAccessor, ZKUtil, etc. When creating an API instance, we can set multi-realm mode to enable the instance to access multiple ZK realms. With multi-realm mode on, the API instance could only do CRUD operations and callbacks, but no ephemeral node creation.
+In Helix ZkConnection, use Java reflection to determine whether the runtime zookeeper version supports pagination or not, and implement the logic in ZkConnection#getChildren:
+* For the first call of getChildren, check if the ZooKeeper class has the paginated method.
+* If yes, use pagination; otherwise, use the original non-paginated method
 
-# Future Work
-* Enhance to support access to multiple ZK realms for different paths of a sharding key. Currently, one ZK path sharding key is mapped to one ZK realm. Considering some use cases that a cluster(sharding key) may have a large amount of metadata stored in ZK, the metadata of the cluster may be split to multiple ZK realms instead of only one. So FederatedZkClient needs to be enhanced to route a sharding key’s different paths to the appropriate ZK realm.
-* FederatedZkClient can dynamically fetch routing data if there is a cache miss or routing data change. Currently routing data in FederatedZkClient is static. Once the FederatedZkClient object is constructed, routing data can not change. We need a more flexible way to enhance this strategy so the FederatedZkClient is more reliable according to routing data change.
+## Forward Compatibility
+**Situation**: zookeeper client supports pagination, while zookeeper server does not.
+
+**Expected**: helix zkClient should use the non-paginated getChildren api.
+
+If paginated getChildren is called in helix zkClient, but the zk server doesn’t support pagination, UnimplementedException is thrown in zookeeper client. To ensure forward compatibility, Helix ZkClient can implement the following strategy:
+* For the first getChildren call, if the dependency zookeeper supports pagination, the paginated getChildren is called;
+* If `UnimplementedException` is thrown, it means ZK server does not support pagination, Helix ZkClient automatically **falls back** to the non-paginated getChildren.
+* cache whether the paginated API is supported or not, so later calls always use the same getChilden API.
+
+## Mechanism to enable/disable this feature
+To enable this feature, both the application's ZK server and client need to bump up the zookeeper version that supports the pagination API.
+In Helix ZkClient, there is a system property config to disable leveraging zookeeper’s paginated getChildren.
+
+Java system property: `zk.getChildren.pagination.disabled`:
+* Java system property on client side. Default value is false.
+* By default it is false: only if both zk client lib and server support pagination, will Helix ZkClient leverage the paginated getChildren API.
+* If set to true, Helix ZkClient will force to call the non-paginated ZK API, no matter if zk client and server support pagination or not.
+
+Below is a table to show if the paginated getChildren is enabled in Helix ZkClient, based on whether or not pagination is supported in helix ZK client dependency and ZK server. If and only if both helix ZK client dependency and ZK server support pagination, the paginated getChildren is enabled and used in Helix ZkClient.
+
+(Yes - pagination is supported; No - pagination is not supported)
+
+<img src="https://user-images.githubusercontent.com/5187721/133382093-f00ce4e9-6943-411f-92f2-1ca8abf89d71.png" width=50%>
